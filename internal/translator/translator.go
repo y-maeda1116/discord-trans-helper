@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -32,24 +31,14 @@ type DeepLResponse struct {
 	} `json:"translations"`
 }
 
-// DetectLanguage detects the language of the text
-func DetectLanguage(text string) string {
-	// 簡易的な言語判定（実際にはDeepL APIを使用）
-	textLower := strings.ToLower(text)
-	if strings.ContainsAny(textLower, "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん") {
-		return "JA" // 日本語
-	}
-	return "EN" // 英語（デフォルト）
+// httpDoer は HTTP リクエストを送る最小のインターフェース（テストで差し替える）。
+type httpDoer interface {
+	Do(req *http.Request) (*http.Response, error)
 }
 
-// Translate translates text using DeepL API
-func Translate(text, apiKey string) (string, string, error) {
-	sourceLang := DetectLanguage(text)
-	targetLang := "JA" // デフォルトは日本語
-	if sourceLang == "JA" {
-		targetLang = "EN"
-	}
-
+// requestTranslation は DeepL API に 1 回リクエストし、翻訳文と検出言語を返す。
+// sourceLang が空なら DeepL の自動判定に任せる。
+func requestTranslation(client httpDoer, apiURL, text, apiKey, sourceLang, targetLang string) (string, string, error) {
 	reqBody := DeepLRequest{
 		Text:       []string{text},
 		SourceLang: sourceLang,
@@ -61,7 +50,7 @@ func Translate(text, apiKey string) (string, string, error) {
 		return "", "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", deepLAPIURL, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return "", "", fmt.Errorf("failed to create request: %w", err)
 	}
@@ -69,7 +58,6 @@ func Translate(text, apiKey string) (string, string, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "DeepL-Auth-Key "+apiKey)
 
-	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to send request: %w", err)
@@ -95,6 +83,29 @@ func Translate(text, apiKey string) (string, string, error) {
 	}
 
 	return result.Translations[0].Text, result.Translations[0].DetectedSourceLang, nil
+}
+
+// translate は翻訳元言語を DeepL の自動判定に任せて翻訳する。
+// まず日本語へ翻訳し、検出言語が日本語だった場合は英語 (EN-US) へ再リクエストする。
+func translate(client httpDoer, apiURL, text, apiKey string) (string, string, error) {
+	translated, detected, err := requestTranslation(client, apiURL, text, apiKey, "", "JA")
+	if err != nil {
+		return "", "", err
+	}
+	if detected != "JA" {
+		return translated, detected, nil
+	}
+	translated, _, err = requestTranslation(client, apiURL, text, apiKey, "JA", "EN-US")
+	if err != nil {
+		return "", "", err
+	}
+	return translated, detected, nil
+}
+
+// Translate translates text using DeepL API.
+// 日本語なら英語へ、それ以外なら日本語へ翻訳し、翻訳文と検出した翻訳元言語を返す。
+func Translate(text, apiKey string) (string, string, error) {
+	return translate(&http.Client{}, deepLAPIURL, text, apiKey)
 }
 
 // HandleTranslate handles the translate slash command
