@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 
 	"github.com/bwmarrin/discordgo"
@@ -26,7 +27,7 @@ type DeepLRequest struct {
 // DeepLResponse represents a response from DeepL API
 type DeepLResponse struct {
 	Translations []struct {
-		Text       string `json:"text"`
+		Text               string `json:"text"`
 		DetectedSourceLang string `json:"detected_source_language"`
 	} `json:"translations"`
 }
@@ -62,7 +63,11 @@ func requestTranslation(client httpDoer, apiURL, text, apiKey, sourceLang, targe
 	if err != nil {
 		return "", "", fmt.Errorf("failed to send request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			log.Printf("failed to close response body: %v", cerr)
+		}
+	}()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -115,13 +120,15 @@ func HandleTranslate(s *discordgo.Session, i *discordgo.InteractionCreate, apiKe
 	content := message.Content
 
 	if content == "" {
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Flags: discordgo.MessageFlagsEphemeral,
+				Flags:   discordgo.MessageFlagsEphemeral,
 				Content: "翻訳対象のメッセージが見つかりません",
 			},
-		})
+		}); err != nil {
+			log.Printf("failed to respond to interaction: %v", err)
+		}
 		return
 	}
 
@@ -138,14 +145,18 @@ func HandleTranslate(s *discordgo.Session, i *discordgo.InteractionCreate, apiKe
 	// Translate the message
 	translatedText, detectedLang, err := Translate(content, apiKey)
 	if err != nil {
-		s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		if _, eerr := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
 			Content: &[]string{fmt.Sprintf("翻訳に失敗しました: %v", err)}[0],
-		})
+		}); eerr != nil {
+			log.Printf("failed to edit interaction response: %v", eerr)
+		}
 		return
 	}
 
 	// Send translated message
-	s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+	if _, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
 		Content: &[]string{fmt.Sprintf("🌐 翻訳結果\n\n原文(%s):\n```\n%s\n```\n\n翻訳:\n```\n%s\n```", detectedLang, content, translatedText)}[0],
-	})
+	}); err != nil {
+		log.Printf("failed to edit interaction response: %v", err)
+	}
 }

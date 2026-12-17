@@ -6,9 +6,9 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/bwmarrin/discordgo"
 	"github.com/y-maeda1116/discord-trans-helper/internal/config"
 	"github.com/y-maeda1116/discord-trans-helper/internal/translator"
-	"github.com/bwmarrin/discordgo"
 )
 
 func main() {
@@ -19,7 +19,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to create Discord session: %v", err)
 	}
-	defer dg.Close()
+	defer func() {
+		if cerr := dg.Close(); cerr != nil {
+			log.Printf("Failed to close Discord session: %v", cerr)
+		}
+	}()
 
 	// Register handlers
 	dg.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
